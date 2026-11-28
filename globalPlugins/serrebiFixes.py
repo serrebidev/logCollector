@@ -124,6 +124,14 @@
 # (serrebidev/nvda-addon-mirror) already omits the key, so the null only ever
 # comes from NVDA's own cache write.  The guard treats an explicit null (or
 # empty mapping) the same as an absent key: no scan data, no log spam.
+# That guard alone loses a race: core.py schedules the startup update check
+# (addonStoreGui.initialize, core.py:771) on a daemon thread before
+# globalPluginHandler.initialize (core.py:933) loads this plugin, so the
+# check can read the cache files before fromDict is patched.  So the null is
+# also removed at its source: every <addonId>.json in the add-ons dir is
+# cleaned at startup, and _DataManager._cacheInstalledAddon is wrapped so a
+# freshly installed add-on's cache is written clean.  The next start then has
+# no null for the early thread to trip on.
 #
 # Fix 7: the phantom "OSError: [WinError 0] The operation completed
 # successfully" from bdDetect's background USB scan.
@@ -255,10 +263,29 @@
 # different bitwarden PIDs.  Nothing is wrong and nothing needs doing, so the
 # guard logs the dead-process codes at DEBUGWARNING and leaves every other
 # OSError to core's original ERROR, where a genuine failure still shows.
+#
+# Fix 12: a tree view item that vanished before its position was spoken.
+#   error executing event: gainFocus on <...TreeViewItemOutlineItemIAccessible>
+#     speech\speech.pyc, line 715, in getObjectPropertiesSpeech
+#     NVDAObjects\IAccessible\sysTreeView32.pyc, line 193, in _get_positionInfo
+#     NVDAObjects\IAccessible\sysTreeView32.pyc, line 64, in _get_treeview_level
+#   _ctypes.COMError: (-2147024809, 'The parameter is incorrect.', ...)
+# TreeViewItem reads its level with `accValue(childID)` and has no guard
+# around it.  E_INVALIDARG (0x80070057) is the MSAA server saying that child
+# ID no longer names an item: the tree was rebuilt or the node deleted
+# between the focus event being queued and NVDA speaking it (a 0.5 s freeze
+# preceded this one).  The exception escapes a cached property and drops the
+# whole focus announcement -- name and role included -- for want of a level.
+# The guard answers what positionInfo answers for any object that cannot
+# say: an empty dict, so the item is spoken without its level and index.
+# Every other exception is left alone.
 
 import ctypes
 import functools
+import glob
+import json
 import logging
+import os
 import threading
 import types
 
@@ -355,6 +382,48 @@ _DEAD_VBUF_WINERRORS = frozenset((1775, 1726, 1727))
 #: Win32 errors from a process handle that mean the process has exited, as
 #: opposed to something being wrong with NVDA's request.
 _DEAD_PROCESS_WINERRORS = frozenset((5, 6))
+
+
+def _stripNullScanResults(path):
+    """Drop an explicit `"scanResults": null` from one cached add-on file.
+
+    -> whether the file was rewritten.  Anything unreadable or not shaped like
+    an add-on cache entry is left untouched.  See Fix 6.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or "scanResults" not in data or data["scanResults"]:
+        return False
+    del data["scanResults"]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, path)
+    return True
+
+
+def _positionInfoSafe(orig, comError):
+    """Wrap a positionInfo getter so a COMError reports no position.
+
+    `comError` is passed in so this stays importable (and testable) without
+    comtypes.  See Fix 12.
+    """
+
+    @functools.wraps(orig)
+    def getter(obj):
+        try:
+            return orig(obj)
+        except comError as e:
+            log.debugWarning(
+                "serrebiFixes: positionInfo for %r failed with COMError %s;"
+                " item is gone, reporting no position" % (obj, getattr(e, "hresult", e)),
+            )
+            return {}
+
+    return getter
 
 
 def _vbufIsGone(info):
@@ -631,6 +700,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             ("object speech content guard", self._applyObjectSpeechContentGuard),
             ("unloaded virtual buffer guard", self._applyDeadVBufGuard),
             ("IAccessible table cell position guard", self._applyTableCellPositionGuard),
+            ("tree view item position guard", self._applyTreeItemPositionGuard),
             ("logon session comparison guard", self._applyLogonSessionGuard),
             ("VirusTotal scan results null guard", self._applyScanResultsNoneGuard),
             ("hwPortUtils last-error guard", self._applyWinError0Guard),
@@ -861,6 +931,17 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             self._patchGetter(IAccessible, propName, make)
         log.debug("serrebiFixes: IAccessible table cell position guard applied")
 
+    def _applyTreeItemPositionGuard(self):
+        from comtypes import COMError
+        from NVDAObjects.IAccessible.sysTreeView32 import TreeViewItem
+
+        if self._patchGetter(
+            TreeViewItem,
+            "positionInfo",
+            lambda orig: _positionInfoSafe(orig, COMError),
+        ):
+            log.debug("serrebiFixes: tree view item position guard applied")
+
     def _applyLogonSessionGuard(self):
         import appModuleHandler
         from systemUtils import getCurrentProcessLogonSessionId, getProcessLogonSessionId
@@ -942,6 +1023,32 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         setattr(VirusTotalScanResults, "fromDict", fromDict)
         self._scanResultsOrig = raw
         log.debug("serrebiFixes: VirusTotal scan results null guard applied")
+
+        # Remove the null at its source too; fromDict alone loses the
+        # startup race (see Fix 6 notes).
+        from addonStore.dataManager import _DataManager
+        from NVDAState import WritePaths, shouldWriteToDisk
+
+        cleaned = shouldWriteToDisk() and sum(
+            _stripNullScanResults(p) for p in glob.glob(os.path.join(WritePaths.addonsDir, "*.json"))
+        )
+        if cleaned:
+            log.debug("serrebiFixes: removed null scanResults from %d cached add-on files" % cleaned)
+
+        def make(orig):
+            @functools.wraps(orig)
+            def _cacheInstalledAddon(manager, addonData, *args, **kwargs):
+                result = orig(manager, addonData, *args, **kwargs)
+                addonId = getattr(addonData, "addonId", None)
+                if addonId:
+                    _stripNullScanResults(
+                        os.path.join(manager._installedAddonDataCacheDir, "%s.json" % addonId),
+                    )
+                return result
+
+            return _cacheInstalledAddon
+
+        self._patchMethod(_DataManager, "_cacheInstalledAddon", make)
 
     def terminate(self):
         try:

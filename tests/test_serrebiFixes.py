@@ -336,6 +336,78 @@ class TestPatchGetter(unittest.TestCase):
         self.assertIs(self.plugin._patchGetter(Bare, "nosuch", _tableGuard), False)
 
 
+# --- Fix 6: null scanResults removed from the cache file --------------------
+
+
+class TestStripNullScanResults(unittest.TestCase):
+    def _file(self, data):
+        import json
+        import tempfile
+
+        fd, path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data if isinstance(data, str) else json.dumps(data))
+        self.addCleanup(os.remove, path)
+        return path
+
+    def _read(self, path):
+        import json
+
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_nullRemovedRestKept(self):
+        path = self._file({"addonId": "clock", "scanResults": None})
+        self.assertTrue(sf._stripNullScanResults(path))
+        self.assertEqual(self._read(path), {"addonId": "clock"})
+
+    def test_realScanResultsUntouched(self):
+        path = self._file({"addonId": "x", "scanResults": {"sha256": "a"}})
+        self.assertFalse(sf._stripNullScanResults(path))
+        self.assertEqual(self._read(path)["scanResults"], {"sha256": "a"})
+
+    def test_badJsonLeftAlone(self):
+        path = self._file("{not json")
+        self.assertFalse(sf._stripNullScanResults(path))
+
+
+# --- Fix 12: tree view item that vanished -----------------------------------
+
+
+class _FakeCOMError(Exception):
+    pass
+
+
+class TestTreeItemPosition(unittest.TestCase):
+    def setUp(self):
+        class FakeItem(AutoPropertyObject):
+            fail = _FakeCOMError
+
+            def _get_positionInfo(self):
+                # sysTreeView32.py:64, accValue on a deleted child ID.
+                raise self.fail(-2147024809, "The parameter is incorrect.")
+
+        self.FakeItem = FakeItem
+        self.plugin = sf.GlobalPlugin.__new__(sf.GlobalPlugin)
+        self.plugin._patchedGetters = []
+        self.assertTrue(
+            self.plugin._patchGetter(
+                FakeItem,
+                "positionInfo",
+                lambda orig: sf._positionInfoSafe(orig, _FakeCOMError),
+            )
+        )
+
+    def test_goneItemReportsNoPosition(self):
+        self.assertEqual(self.FakeItem().positionInfo, {})
+
+    def test_otherErrorsStillRaise(self):
+        item = self.FakeItem()
+        item.fail = ValueError
+        with self.assertRaises(ValueError):
+            item.positionInfo
+
+
 class TestModuleShape(unittest.TestCase):
     """Every guard the plugin advertises must actually exist on it."""
 
@@ -348,6 +420,7 @@ class TestModuleShape(unittest.TestCase):
             "_applyObjectSpeechContentGuard",
             "_applyDeadVBufGuard",
             "_applyTableCellPositionGuard",
+            "_applyTreeItemPositionGuard",
             "_applyLogonSessionGuard",
             "_applyScanResultsNoneGuard",
             "_applyWinError0Guard",
