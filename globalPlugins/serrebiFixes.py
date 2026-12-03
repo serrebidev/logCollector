@@ -279,6 +279,21 @@
 # The guard answers what positionInfo answers for any object that cannot
 # say: an empty dict, so the item is spoken without its level and index.
 # Every other exception is left alone.
+#
+# Fix 13: add-ons crash at startup reading `config.isAppX`.
+#   Error initializing global plugin <class 'globalPlugins.libreofficeEnchanced.GlobalPlugin'>
+#     libreofficeEnchanced\__init__.py, line 41, in __init__
+#       if not globalVars.appArgs.secure and not config.isAppX:
+#   AttributeError: module 'config' has no attribute 'isAppX'
+# NVDA alpha removed config.isAppX (the Microsoft Store build is gone).  Older
+# add-ons still read it bare, and each add-on update undoes any local patch.
+# The guard puts the attribute back as False -- the true answer now that no
+# NVDA is a Store build -- at module import, so it is in place before any
+# add-on that loads after this one builds its GlobalPlugin.  NVDA walks
+# add-on plugin folders in reverse name order, so every add-on whose folder
+# sorts before "logCollectorAndFixesFromSerrebi" (libreoffice enchanced,
+# clock, audacityAccessEnhancement, ...) is covered.  Never set if core
+# still defines it.
 
 import ctypes
 import functools
@@ -290,6 +305,7 @@ import sys
 import threading
 import types
 
+import config
 import globalPluginHandler
 import review
 import wx
@@ -305,6 +321,21 @@ WINDOWS_ONLY_GUARDS = frozenset({
     "hwPortUtils last-error guard",
 })
 
+
+def _restoreIsAppX(module):
+    """Put back `isAppX = False` on NVDA's config module if core removed it (Fix 13).
+
+    Returns True only when the attribute was added.
+    """
+    if hasattr(module, "isAppX"):
+        return False
+    module.isAppX = False
+    return True
+
+
+# Module level, not GlobalPlugin.__init__: add-ons read isAppX while they load.
+if _restoreIsAppX(config):
+    log.debug("serrebiFixes: restored config.isAppX = False for older add-ons")
 
 _COM_PROXY_LEAK_MARKERS = (
     "Interface proxy backup cache is not empty",

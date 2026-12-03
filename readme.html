@@ -21,6 +21,7 @@
 <li>Stops phantom "WinError 0" failures from aborting braille display auto-detection scans.</li>
 <li>Drops benign COM proxy registration leak warnings from UWP app hosts.</li>
 <li>Suppresses "Malformed add-on scan results" spam caused by cached null scan data.</li>
+<li>Puts back <code>config.isAppX</code> (False) on NVDA builds that removed it, so older add-ons such as LibreOffice Enhanced and Clock start instead of crashing, even after they update.</li>
 </ul>
 <p>Each fix carries its full diagnosis, including the traceback that prompted it and why the chosen degradation is the one core already expects, in the comments at the top of <code>globalPlugins/serrebiFixes.py</code>.</p>
 </body></html>

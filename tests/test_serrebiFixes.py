@@ -97,6 +97,7 @@ def _installStubs():
         "globalPluginHandler": {
             "GlobalPlugin": type("GlobalPlugin", (), {"terminate": lambda self: None}),
         },
+        "config": {},
         "review": {"modes": [], "getObjectPosition": lambda obj: None},
         "wx": {"GetApp": lambda: None, "APP_ASSERT_EXCEPTION": 1, "APP_ASSERT_LOG": 2},
         "logHandler": {
@@ -121,6 +122,30 @@ sys.path.insert(
 )
 
 import serrebiFixes as sf  # noqa: E402
+
+
+# --- Fix 13: config.isAppX ---------------------------------------------------
+
+
+class TestRestoreIsAppX(unittest.TestCase):
+    def test_import_restored_attribute(self):
+        self.assertIs(sys.modules["config"].isAppX, False)
+
+    def test_adds_false_when_missing(self):
+        mod = types.ModuleType("config")
+
+        def missing(name):
+            raise AttributeError("module 'config' has no attribute %r" % name)
+
+        mod.__getattr__ = missing
+        self.assertTrue(sf._restoreIsAppX(mod))
+        self.assertIs(mod.isAppX, False)
+
+    def test_leaves_core_value_alone(self):
+        mod = types.ModuleType("config")
+        mod.isAppX = True
+        self.assertFalse(sf._restoreIsAppX(mod))
+        self.assertIs(mod.isAppX, True)
 
 
 # --- Fix 8: Mozilla content lookup ------------------------------------------
