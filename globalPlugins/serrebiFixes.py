@@ -286,6 +286,7 @@ import glob
 import json
 import logging
 import os
+import sys
 import threading
 import types
 
@@ -293,6 +294,16 @@ import globalPluginHandler
 import review
 import wx
 from logHandler import log, logHandler
+
+
+# Guards that patch Windows-only modules (comtypes, IAccessible, logon sessions); Linda has none.
+WINDOWS_ONLY_GUARDS = frozenset({
+    "Mozilla content lookup guard",
+    "IAccessible table cell position guard",
+    "tree view item position guard",
+    "logon session comparison guard",
+    "hwPortUtils last-error guard",
+})
 
 
 _COM_PROXY_LEAK_MARKERS = (
@@ -705,6 +716,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             ("VirusTotal scan results null guard", self._applyScanResultsNoneGuard),
             ("hwPortUtils last-error guard", self._applyWinError0Guard),
         ):
+            if label in WINDOWS_ONLY_GUARDS and sys.platform != "win32":
+                continue
             try:
                 apply()
             except Exception:

@@ -430,6 +430,35 @@ class TestModuleShape(unittest.TestCase):
                 "%s is registered but missing" % name,
             )
 
+    def test_windowsOnlyGuardsAreSkippedOffWindows(self):
+        from unittest import mock
+
+        names = [n for n in dir(sf.GlobalPlugin) if n.startswith("_apply")]
+        called = []
+        patches = [
+            mock.patch.object(sf.GlobalPlugin, n, lambda self, n=n: called.append(n))
+            for n in names
+        ]
+        for p in patches:
+            p.start()
+        try:
+            with mock.patch.object(sf.sys, "platform", "linux"):
+                sf.GlobalPlugin()
+        finally:
+            for p in patches:
+                p.stop()
+        skipped = set(names) - set(called)
+        self.assertEqual(
+            skipped,
+            {
+                "_applyMozillaContentGuard",
+                "_applyTableCellPositionGuard",
+                "_applyTreeItemPositionGuard",
+                "_applyLogonSessionGuard",
+                "_applyWinError0Guard",
+            },
+        )
+
     def test_comProxyLeakFilterDropsOnlyItsOwnNoise(self):
         filt = sf._ComProxyLeakFilter()
 
